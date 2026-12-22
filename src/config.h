@@ -57,7 +57,7 @@ struct Config {
   bool     vario;        // vario tones on the buzzer
   bool     rxOn;         // listen for other aircraft, off saves current
   bool     autoRx;       // listen as much as it takes to count the neighbours
-  uint8_t  rxProto;
+  uint8_t  rxProto;      // 0 FLARM and ADS-L, 1 FANET
   uint8_t  clientCount;
   uint8_t  clientKeys[CLIENT_MAX][CLIENT_KEY_LEN];   // confirmed clients
 };

@@ -585,54 +585,66 @@ void test_adsl_goes_out_once_a_second_in_the_window_of_its_slot() {
 }
 
 // ---------------------------------------------------------------------------
-extern "C" void test_flarm_is_received_on_the_channel_of_its_slot() {
-  TEST_ASSERT_FALSE(timing::flarmRxUpper(400));      // slot 0, 868.2
-  TEST_ASSERT_FALSE(timing::flarmRxUpper(799));
-  TEST_ASSERT_TRUE(timing::flarmRxUpper(800));       // slot 1, 868.4
-  TEST_ASSERT_TRUE(timing::flarmRxUpper(999));
-  TEST_ASSERT_TRUE(timing::flarmRxUpper(320));       // a late one, 1320 ms
-  TEST_ASSERT_TRUE(timing::flarmRxUpper(399));
-}
+// What the receiver does in one plan, from 400 ms to 400 ms of the next second.
+struct Listened { bool slot0Upper, slot1Upper; };
 
-void test_adsl_is_received_on_the_channel_of_its_slot() {
-  TEST_ASSERT_FALSE(timing::adslRxUpper(100));
-  TEST_ASSERT_FALSE(timing::adslRxUpper(399));
-  TEST_ASSERT_TRUE(timing::adslRxUpper(400));        // first slot, 868.4
-  TEST_ASSERT_TRUE(timing::adslRxUpper(799));
-  TEST_ASSERT_FALSE(timing::adslRxUpper(800));       // second slot, 868.2
-}
-
-void test_adsl_reception_follows_the_slots_or_stays_on_a_channel() {
+// Runs seconds from 0 on and checks on the way that the frequency changes at
+// 400 and 800 ms only, while a new random number is offered at every call.
+template <class Each>
+void listen(uint32_t seconds, uint32_t random, Each each) {
   SecondClock c;
-  timing::AdslReceivePlan p;
-  unsigned slots = 0, lower = 0, upper = 0;
-  uint32_t random = 1;
-  constexpr uint32_t kSeconds = 4000;
+  timing::ReceivePlan p;
   bool last = false;
-  for (uint32_t s = 0; s < kSeconds; ++s) {
+  for (uint32_t s = 0; s < seconds; ++s) {
     c.onReport(reportAt(s));
-    // One plan from 400 ms to 400 ms of the next second. Only the first call
-    // of it takes the random number.
-    bool at[3] = {};
+    Listened heard{};
     for (uint32_t ms = 400; ms < 1400; ++ms) {
       random = random * 1103515245u + 12345u;
       if (ms == 1050) c.onReport(reportAt(s + 1));
       const bool up = p.upper(c, kOrigin + s * 1000 + ms, random >> 16);
-      // A change of plan or of slot, and at no other time.
       if ((s > 0 || ms > 400) && up != last) TEST_ASSERT_TRUE(ms == 400 || ms == 800);
       last = up;
-      if (ms == 400)  at[0] = up;
-      if (ms == 799)  at[1] = up;
-      if (ms == 1200) at[2] = up;
+      if (ms == 400) heard.slot0Upper = up;
+      if (ms == 800) heard.slot1Upper = up;
     }
-    if      (at[0] && at[1] && !at[2])   ++slots;
-    else if (!at[0] && !at[1] && !at[2]) ++lower;
-    else if (at[0] && at[1] && at[2])    ++upper;
-    else TEST_FAIL_MESSAGE("neither the slots nor one channel");
+    each(s, heard);
   }
-  TEST_ASSERT_UINT32_WITHIN(kSeconds / 25, kSeconds / 2, slots);
-  TEST_ASSERT_UINT32_WITHIN(kSeconds / 25, kSeconds / 4, lower);
-  TEST_ASSERT_UINT32_WITHIN(kSeconds / 25, kSeconds / 4, upper);
+}
+
+extern "C" void test_three_slots_in_four_are_received_on_the_channel_of_flarm() {
+  // FLARM is on 868.2 in slot 0 and on 868.4 in slot 1; each slot has its own
+  // blocks of four with one on the other channel.
+  unsigned swapped[2] = {}, inBlock[2] = {}, place[2][timing::kRxSwapBlock] = {};
+  constexpr uint32_t kSeconds = 4000;
+  listen(kSeconds, 1, [&](uint32_t s, const Listened& h) {
+    const bool swap[2] = {h.slot0Upper, !h.slot1Upper};
+    for (int i = 0; i < 2; ++i) {
+      if (s % timing::kRxSwapBlock == 0) inBlock[i] = 0;
+      if (swap[i]) {
+        ++swapped[i];
+        ++inBlock[i];
+        ++place[i][s % timing::kRxSwapBlock];
+      }
+      if (s % timing::kRxSwapBlock == timing::kRxSwapBlock - 1) TEST_ASSERT_EQUAL_UINT(1, inBlock[i]);
+    }
+  });
+  for (int i = 0; i < 2; ++i) {
+    TEST_ASSERT_EQUAL_UINT(kSeconds / 4, swapped[i]);
+    // and at any place of the block, so that no rhythm comes of it
+    for (unsigned n : place[i]) TEST_ASSERT_UINT_WITHIN(kSeconds / 50, kSeconds / 16, n);
+  }
+}
+
+void test_the_two_slots_are_drawn_separately() {
+  // Seconds with both, one or none of the slots swapped.
+  unsigned both = 0, none = 0;
+  constexpr uint32_t kSeconds = 4000;
+  listen(kSeconds, 7, [&](uint32_t, const Listened& h) {
+    if (h.slot0Upper && !h.slot1Upper) ++both;
+    if (!h.slot0Upper && h.slot1Upper) ++none;
+  });
+  TEST_ASSERT_UINT_WITHIN(kSeconds / 50, kSeconds / 16, both);
+  TEST_ASSERT_UINT_WITHIN(kSeconds / 25, kSeconds * 9 / 16, none);
 }
 
 void test_latency_is_set_per_board() {
@@ -681,9 +693,8 @@ int main() {
   RUN_TEST(test_adsl_keeps_its_slot_until_the_second_is_over);
   RUN_TEST(test_adsl_without_a_frame_the_choice_stands);
   RUN_TEST(test_adsl_goes_out_once_a_second_in_the_window_of_its_slot);
-  RUN_TEST(test_flarm_is_received_on_the_channel_of_its_slot);
-  RUN_TEST(test_adsl_is_received_on_the_channel_of_its_slot);
-  RUN_TEST(test_adsl_reception_follows_the_slots_or_stays_on_a_channel);
+  RUN_TEST(test_three_slots_in_four_are_received_on_the_channel_of_flarm);
+  RUN_TEST(test_the_two_slots_are_drawn_separately);
   RUN_TEST(test_latency_is_set_per_board);
   return UNITY_END();
 }

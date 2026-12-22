@@ -246,7 +246,8 @@ bool cfgApplyJson(JsonObjectConst o) {
   if (!o["lbt"].isNull())      cfg.lbt      = jsonBool(o["lbt"]);
   if (!o["haptic"].isNull())   cfg.haptic   = jsonBool(o["haptic"]);
   if (!o["vario"].isNull())    cfg.vario    = jsonBool(o["vario"]);
-  if (o["rxProto"].is<int>())  cfg.rxProto  = (uint8_t)constrain((int)o["rxProto"], 0, 2);
+  // 2 was ADS-L alone, up to 0.7.0. It is received together with FLARM now.
+  if (o["rxProto"].is<int>())  cfg.rxProto  = (int)o["rxProto"] == 1 ? 1 : 0;
 
   // Addresses are taken only as far as they are allowed. What is not keeps
   // the value from before, and where that is not allowed either, because the

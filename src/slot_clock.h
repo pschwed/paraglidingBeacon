@@ -221,13 +221,12 @@ constexpr Window kFanetWindow     {125, 250, 330};
 // in the second, to keep it off FANET's frequency: Skytraxx 5, Oudie N and the
 // current Maxx II were logged between 840 and 1320 ms on 868.4 (SoftRF-MB
 // issue 13, October 2026). Listening on 868.2 alone, this beacon never heard
-// them. So the receiver follows the slots, with the upper channel kept until the
-// next slot 0 opens, for the late ones. ADS-L is the other way round: 868.4 in
-// its first slot, 450 to 800 ms, and 868.2 in its second. Not every sender
-// keeps to that order, see AdslReceivePlan.
+// them. ADS-L is the other way round: 868.4 in its first slot, 450 to 800 ms, and
+// 868.2 in its second, though not every sender keeps to that order. Which of the
+// two frequencies is listened on in a slot is decided by ReceivePlan.
 //
-// These two moments are the only ones at which the receiver changes frequency,
-// for either protocol. The change itself takes the radio some milliseconds, so
+// These two moments are the only ones at which the receiver changes frequency.
+// Slot 1 lasts until the next slot 0 opens, for the late ones. The change itself takes the radio some milliseconds, so
 // a frame at the very start of a slot is missed.
 constexpr uint32_t kRxSlot0FromMs = 400;
 constexpr uint32_t kRxSlot1FromMs = 800;         // to 400 of the next second
@@ -235,8 +234,6 @@ constexpr uint32_t kRxSlot1FromMs = 800;         // to 400 of the next second
 constexpr bool rxInSlot0(uint32_t msIntoSecond) {
   return msIntoSecond >= kRxSlot0FromMs && msIntoSecond < kRxSlot1FromMs;
 }
-constexpr bool flarmRxUpper(uint32_t msIntoSecond) { return !rxInSlot0(msIntoSecond); }
-constexpr bool adslRxUpper(uint32_t msIntoSecond)  { return rxInSlot0(msIntoSecond); }
 
 // Notices when a new UTC second has begun.
 class SecondWatch {
@@ -316,21 +313,34 @@ class AdslSchedule {
   bool        swappedOnce_ = false;     // and whether it has
 };
 
-// ---- which channel ADS-L is received on ----------------------------------------
-// One radio, one frequency at a time, and senders of either order. Half of the
-// seconds follow ADS-L's slots; in the others the receiver stays on one of the
-// two frequencies throughout, which catches a frame on it in whichever slot it
-// comes. Drawn anew every second as slot 0 opens: a fixed rhythm would fall
-// into step with a sender's, and then never hear it.
-class AdslReceivePlan {
+// ---- which channel is received on -------------------------------------------------
+// FLARM and ADS-L are received at the same time (proto/fsk_sync.h), but on one
+// frequency at a time, and in each slot they are on different ones. FLARM comes
+// first: three slots in four are spent on its frequency, 868.2 MHz in slot 0
+// and 868.4 in slot 1, and one in four on the other, which is where ADS-L is.
+// ADS-L sent in FLARM's order is heard in the three.
+//
+// The two slots of a second are drawn separately, each in blocks of four with
+// the one that is swapped at a random place. Nothing is assumed about how many
+// devices send in one slot only, so both give up the same share. Random,
+// because a fixed rhythm would fall into step with a sender's and then never
+// hear it; in blocks, so that the wait for the next one has an end.
+constexpr unsigned kRxSwapBlock = 4;
+
+class ReceivePlan {
  public:
-  // Whether to listen on 868.4 MHz now.
+  // Whether to listen on 868.4 MHz now. `entropy` is any random number; it is
+  // only consumed when a slot opens.
   bool upper(const SecondClock& clock, uint32_t nowMs, uint32_t entropy);
 
  private:
-  enum class Stay : uint8_t { No, Lower, Upper };
-  SecondWatch second_;
-  Stay        stay_ = Stay::No;
+  struct Slot {
+    SecondWatch watch;             // the slot the choice belongs to
+    uint8_t     inBlock     = 0;   // slots of the block chosen
+    bool        swappedOnce = false;
+    bool        swap        = false;
+  };
+  Slot slots_[2];
 };
 
 }  // namespace timing

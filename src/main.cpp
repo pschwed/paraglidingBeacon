@@ -75,8 +75,10 @@ timing::SlotTimer   ldrSlot;
 
 // Which channel and slot the ADS-L frame of this second has, and what the
 // other frames do to make way for it.
-timing::AdslSchedule    adslSchedule;
-timing::AdslReceivePlan adslReceivePlan;
+timing::AdslSchedule adslSchedule;
+
+// Which channel FLARM and ADS-L are listened for on.
+timing::ReceivePlan receivePlan;
 
 // Last idle (no-motion) tracking emission per protocol; see idleTrackingDue().
 uint32_t lastIdleFlarmMs = 0;
@@ -2246,10 +2248,10 @@ AircraftType adslToNmeaAircraft(uint8_t category) {
 // ---------------------------------------------------------------------------
 //  Receiving other aircraft
 // ---------------------------------------------------------------------------
-//  Only one protocol can be received at a time, because each uses a different
-//  modem and there is one radio. Reception is off unless asked for: listening
-//  keeps the receiver powered continuously and is the largest single draw on
-//  this board.
+//  FLARM and ADS-L are received together, FANET only by itself: it uses a
+//  different modem and there is one radio. Reception is off unless asked for:
+//  listening keeps the receiver powered continuously and is the largest single
+//  draw on this board.
 //
 //  Decoded aircraft are reported as the FLARM data port sentences, which is
 //  what navigation applications understand regardless of how the frame
@@ -2286,12 +2288,10 @@ Radio::Mode wantedRxMode() {
   if (!cfg.rxOn) {
     return fanetNeighbours.listening() ? Radio::Mode::Fanet : Radio::Mode::None;
   }
-  switch (cfg.rxProto) {
-    case 1:  return Radio::Mode::Fanet;
-    case 2:  return Radio::Mode::Adsl;
-    default: return Radio::Mode::Flarm;
-  }
+  return cfg.rxProto == 1 ? Radio::Mode::Fanet : Radio::Mode::FlarmAdsl;
 }
+
+const char* rxProtoName() { return cfg.rxProto == 1 ? "fanet" : "flarm and adsl"; }
 
 // Remembers a target and reports how many are currently being tracked.
 unsigned noteTarget(uint32_t address) {
@@ -2440,13 +2440,11 @@ void debugRx(Radio::Mode mode, bool upper, uint32_t heardMs, int16_t rssi) {
 
 void pollRadio() {
   fanetNeighbours.tick(millis(), countingNeighbours(), radio.loadPercent());
-  // FLARM and ADS-L are received on the channel of the slot that is on. Without
-  // the time there is nothing to decode a FLARM frame with anyway.
+  // FLARM and ADS-L change channel with the slots. Without the time there is
+  // nothing to decode a FLARM frame with anyway.
   const uint32_t now = millis();
-  if (utcClock.synced(now)) {
-    radio.setRxUpper(radio.listening() == Radio::Mode::Adsl
-                         ? adslReceivePlan.upper(utcClock, now, uint32_t(random(0x7FFFFFFF)))
-                         : timing::flarmRxUpper(utcClock.msIntoSecond(now)));
+  if (radio.listening() == Radio::Mode::FlarmAdsl && utcClock.synced(now)) {
+    radio.setRxUpper(receivePlan.upper(utcClock, now, uint32_t(random(0x7FFFFFFF))));
   }
 #if BENCH_KEYS
   // Each pretended device sends every ten seconds, and is only heard while
@@ -2472,7 +2470,8 @@ void pollRadio() {
   uint8_t frame[64];
   // The channel stays the same through poll(): a hop happens only above.
   const bool rxUpper = radio.rxUpper();
-  const size_t len = radio.poll(frame, sizeof(frame));
+  Radio::Mode from;
+  const size_t len = radio.poll(frame, sizeof(frame), from);
   if (len == 0) return;
   const uint32_t heardMs = millis();
 
@@ -2490,11 +2489,11 @@ void pollRadio() {
   }
   // Listening to count is not the pilot asking for traffic.
   if (!cfg.rxOn) return;
-  handleRxFrame(wanted, frame, len, radio.lastRssi());
-  debugRx(wanted, rxUpper, heardMs, radio.lastRssi());
+  handleRxFrame(from, frame, len, radio.lastRssi());
+  debugRx(from, rxUpper, heardMs, radio.lastRssi());
 }
 
-// A frame as the radio delivers it for the protocol it was listening for.
+// A frame as the radio delivers it, and the protocol it belongs to.
 void handleRxFrame(Radio::Mode mode, const uint8_t* frame, size_t len, int16_t rssi) {
   ++rxFrameCount;
   rxNote = RxNote{"short", 0};
@@ -2755,8 +2754,7 @@ void printBanner() {
   if (skipStage != Stage::None) {
     Serial.printf("Skipped  : %s, because the start hung there twice\r\n", stageName(skipStage));
   }
-  Serial.printf("Receive  : %s\r\n", !cfg.rxOn ? "off" : cfg.rxProto == 1 ? "fanet"
-                                    : cfg.rxProto == 2 ? "adsl" : "flarm");
+  Serial.printf("Receive  : %s\r\n", !cfg.rxOn ? "off" : rxProtoName());
   char setup[160];
   formatGnssSetup(setup, sizeof(setup));
   Serial.printf("GNSS     : %s, setup %s\r\n",
@@ -3006,19 +3004,20 @@ void debugCommands() {
         uint32_t seen = 0;
         const uint32_t start = millis();
         while (millis() - start < 2000) { seen |= radio.irqFlagsNow(); watchdogFeed(); delay(2); }
-        debugLine("irq flags while %s: polled %08lX, at the line %08lX", cfg.rxProto == 1 ? "fanet" : cfg.rxProto == 2 ? "adsl" : "flarm",
+        debugLine("irq flags while %s: polled %08lX, at the line %08lX", rxProtoName(),
                   (unsigned long)seen, (unsigned long)radio.takeIrqSeen());
         break;
       }
       case 'v':
-        // what to receive for the pilot, until the restart: FANET, ADS-L, FLARM
+        // what to receive for the pilot, until the restart: FANET, or FLARM and ADS-L
         cfg.rxOn    = true;
-        cfg.rxProto = uint8_t(cfg.rxProto == 1 ? 2 : cfg.rxProto == 2 ? 0 : 1);
+        cfg.rxProto = cfg.rxProto == 1 ? 0 : 1;
         debugLine("receiving %s, %lu channel changes so far, %lu receive starts failed, "
-                  "%lu frames, last length %u",
-                  cfg.rxProto == 1 ? "fanet" : cfg.rxProto == 2 ? "adsl" : "flarm",
+                  "%lu frames, %lu of them false, last length %u",
+                  rxProtoName(),
                   (unsigned long)radio.rxHops(), (unsigned long)radio.rxStartFailures(),
-                  (unsigned long)radio.rxDoneCount(), unsigned(radio.lastReportedLength()));
+                  (unsigned long)radio.rxDoneCount(), (unsigned long)radio.falseSyncCount(),
+                  unsigned(radio.lastReportedLength()));
         break;
       case 'R':
         cfg.rxOn = !cfg.rxOn;                  // until the restart, not saved

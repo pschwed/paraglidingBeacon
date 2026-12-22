@@ -6,6 +6,7 @@
 #include "proto/bits.h"
 #include "proto/ads_l.h"
 #include "proto/flarm.h"
+#include "proto/fsk_sync.h"
 
 // Restores the old behaviour of resetting the chip before every frame. It
 // costs a third of a second per frame and makes slot timing impossible, so it
@@ -38,16 +39,10 @@ constexpr float    kFskDeviation  = 50.0f;    // kHz
 constexpr float    kFskBandwidth  = 234.3f;   // kHz
 constexpr uint16_t kFskPreamble   = 8;        // bits
 
-constexpr uint8_t kFlarmSyncWord[] = {0x55, 0x99, 0xA5, 0xA9,
-                                      0x55, 0x66, 0x65, 0x96};
-
-// The fixed-key plaintext sync word (Manchester of 0xF5 0x72 0x4B 0x18 with
-// the length byte forming the tail), same as every reference receiver.
-constexpr uint8_t kAdslSyncWord[] = {0x55, 0x99, 0x95, 0xA6,
-                                     0x9A, 0x65, 0xA9, 0x6A};
-
-constexpr size_t kFlarmAirBytes = proto::flarm::kFrameBytes;
-constexpr size_t kAdslAirBytes  = 2 * proto::ads_l::kFrameBytes;
+using proto::fsk::kAdslAirBytes;
+using proto::fsk::kAdslSyncWord;
+using proto::fsk::kFlarmAirBytes;
+using proto::fsk::kFlarmSyncWord;
 
 // ---- ADS-L low data rate: 2-GFSK, 38.4 kbit/s, no line coding (spec C.3) ----
 //  Another band, 869.4 to 869.65 MHz, which allows 500 mW e.r.p. and 10 % duty
@@ -74,9 +69,10 @@ constexpr size_t   kLdrAirBytes   = proto::ads_l::kLdrPacketBytes;
 const LoraSettings kFanet = {kFanetFrequency, kFanetBandwidth, kFanetSpreading,
                              kFanetCodingRate, kFanetSyncWord, kFanetPreamble};
 
-FskSettings fskFor(const uint8_t* syncWord, size_t airBytes, float frequencyMhz) {
+template <size_t N>
+FskSettings fskFor(const uint8_t (&syncWord)[N], size_t airBytes, float frequencyMhz) {
   return {frequencyMhz, kFskBitrate, kFskDeviation, kFskBandwidth, kFskPreamble,
-          syncWord, 8, uint8_t(airBytes), RADIOLIB_SHAPING_0_5};
+          syncWord, uint8_t(N), uint8_t(airBytes), RADIOLIB_SHAPING_0_5};
 }
 
 const FskSettings kLdr = {kLdrFrequency, kLdrBitrate, kLdrDeviation, kLdrBandwidth,
@@ -179,6 +175,10 @@ bool Radio::apply(Mode mode, float frequencyMhz) {
       break;
     case Mode::Adsl:
       status_ = chip_->applyFsk(fskFor(kAdslSyncWord, kAdslAirBytes, frequencyMhz), power_);
+      break;
+    case Mode::FlarmAdsl:
+      status_ = chip_->applyFsk(fskFor(proto::fsk::kSharedSyncWord, proto::fsk::kCaptureBytes,
+                                       frequencyMhz), power_);
       break;
     case Mode::AdslLdr:
       status_ = chip_->applyFsk(kLdr, kLdrPowerDbm);
@@ -436,10 +436,10 @@ void Radio::shutdown() {
 // ===========================================================================
 //  Receive
 // ===========================================================================
-//  Only one protocol can be received at a time: each uses a different modem,
-//  and the radio has one. Listening is therefore an explicit choice, and
-//  Mode::None leaves the chip idle rather than burning current in a receive
-//  state nobody reads.
+//  FLARM and ADS-L share a modem setting and are received together, see
+//  proto/fsk_sync.h. FANET is LoRa and needs the radio to itself. Listening is
+//  therefore an explicit choice, and Mode::None leaves the chip idle rather
+//  than burning current in a receive state nobody reads.
 bool Radio::listen(Mode mode) {
   rxMode_ = mode;
   if (!ready_ || mode == Mode::None) {
@@ -454,13 +454,13 @@ void Radio::setRxUpper(bool upper) {
   if (upper == rxUpper_) return;
   rxUpper_ = upper;
   ++rxHops_;
-  if (receiving_ && (rxMode_ == Mode::Flarm || rxMode_ == Mode::Adsl)) resumeReceive();
+  if (receiving_ && rxMode_ == Mode::FlarmAdsl) resumeReceive();
 }
 
 bool Radio::resumeReceive() {
   if (!ready_ || rxMode_ == Mode::None) return false;
-  // FANET has one channel; FLARM and ADS-L follow their slots.
-  const float channel = (rxMode_ != Mode::Fanet && rxUpper_) ? kUpperChannel : kLowerChannel;
+  // FANET has one channel; FLARM and ADS-L change with the slots.
+  const float channel = (rxMode_ == Mode::FlarmAdsl && rxUpper_) ? kUpperChannel : kLowerChannel;
   if (!select(rxMode_, channel)) return false;
 
   status_ = startReceiveFresh();
@@ -468,7 +468,8 @@ bool Radio::resumeReceive() {
   return receiving_;
 }
 
-size_t Radio::poll(uint8_t* buf, size_t cap) {
+size_t Radio::poll(uint8_t* buf, size_t cap, Mode& from) {
+  from = rxMode_;
   if (!receiving_) {
     // Transmitting takes the radio away from us, so pick listening back up.
     if (rxMode_ != Mode::None) resumeReceive();
@@ -490,18 +491,27 @@ size_t Radio::poll(uint8_t* buf, size_t cap) {
   size_t len = chip_->frameLength();
   ++rxDone_;
   lastLen_ = uint16_t(len);
-  if (len == 0 || len > cap) {
+  const bool shared = rxMode_ == Mode::FlarmAdsl;
+  uint8_t capture[proto::fsk::kCaptureBytes];
+  if (len == 0 || len > cap || (shared && (len != sizeof(capture) || cap < kFlarmAirBytes))) {
     chip_->clearIrq();
     resumeReceive();
     return 0;
   }
 
-  const int16_t state = chip_->readFrame(buf, len);
+  const int16_t state = chip_->readFrame(shared ? capture : buf, len);
   rssi_ = int16_t(chip_->frameRssi());
   chip_->clearIrq();
 
   // readData leaves the chip in standby, so listening has to be restarted for
   // the next frame.
   resumeReceive();
-  return (state == RADIOLIB_ERR_NONE) ? len : 0;
+  if (state != RADIOLIB_ERR_NONE) return 0;
+  if (!shared) return len;
+
+  proto::fsk::Kind kind;
+  len = proto::fsk::split(capture, buf, kind);
+  if (kind == proto::fsk::Kind::None) ++falseSyncs_;
+  from = kind == proto::fsk::Kind::Adsl ? Mode::Adsl : Mode::Flarm;
+  return len;
 }

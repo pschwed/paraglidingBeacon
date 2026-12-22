@@ -475,6 +475,7 @@ void handleCommand(uint16_t handle, Link &link, JsonDocument &in) {
     caps.add("idreset");
     caps.add("anyaddr");
     caps.add("rx");
+    caps.add("rxboth");      // FLARM and ADS-L are received together
     caps.add("vario");
     if (s_status) {
       LiveStatus st{};

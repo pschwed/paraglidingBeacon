@@ -19,6 +19,7 @@
 #include "proto/bits.h"
 #include "proto/fanet.h"
 #include "proto/flarm.h"
+#include "proto/fsk_sync.h"
 #include "proto/nmea.h"
 #include "proto/report.h"
 #include "proto/xxtea.h"
@@ -840,6 +841,88 @@ void test_manchester_decode_is_the_inverse_of_encode() {
   TEST_ASSERT_FALSE(manchesterDecode(air, sizeof(in), back));
 }
 
+// What the receiver delivers when it finds the shared sync word in a frame
+// sent with `sync`: everything that follows it, noise behind a short frame.
+void captureOf(const uint8_t (&sync)[fsk::kSyncBytes], const uint8_t* air, size_t len,
+               uint8_t capture[fsk::kCaptureBytes]) {
+  std::vector<uint8_t> sent(sync, sync + fsk::kSyncBytes);
+  sent.insert(sent.end(), air, air + len);
+  sent.resize(sent.size() + 16, 0xC3);
+  const auto bit = [&](size_t i) { return (sent[i / 8] >> (7 - i % 8)) & 1; };
+
+  const size_t shared = 8 * sizeof(fsk::kSharedSyncWord);
+  size_t at = 0;                       // the first place the pattern matches
+  const auto matches = [&] {
+    for (size_t i = 0; i < shared; ++i) {
+      if (bit(at + i) != ((fsk::kSharedSyncWord[i / 8] >> (7 - i % 8)) & 1)) return false;
+    }
+    return true;
+  };
+  while (!matches()) ++at;
+  TEST_ASSERT_EQUAL_UINT(fsk::kSharedFirstBit, at);
+
+  std::memset(capture, 0, fsk::kCaptureBytes);
+  for (size_t i = 0; i < 8 * fsk::kCaptureBytes; ++i) {
+    capture[i / 8] |= uint8_t(bit(at + shared + i) << (7 - i % 8));
+  }
+}
+
+void test_shared_sync_word_receives_flarm() {
+  for (const auto format : {flarm::Format::V6, flarm::Format::V7}) {
+    uint8_t air[flarm::kFrameBytes] = {};
+    flarm::buildFrame(sampleState(), format, air);
+    uint8_t capture[fsk::kCaptureBytes], frame[fsk::kFlarmAirBytes];
+    captureOf(fsk::kFlarmSyncWord, air, sizeof(air), capture);
+
+    fsk::Kind kind;
+    TEST_ASSERT_EQUAL_UINT(sizeof(air), fsk::split(capture, frame, kind));
+    TEST_ASSERT_TRUE(kind == fsk::Kind::Flarm);
+    TEST_ASSERT_EQUAL_MEMORY(air, frame, sizeof(air));
+  }
+}
+
+void test_shared_sync_word_receives_ads_l() {
+  uint8_t plain[ads_l::kFrameBytes] = {};
+  ads_l::buildFrame(sampleAdslState(), plain);
+  uint8_t air[fsk::kAdslAirBytes];
+  manchesterEncode(plain, sizeof(plain), air);
+  uint8_t capture[fsk::kCaptureBytes], frame[fsk::kFlarmAirBytes];
+  captureOf(fsk::kAdslSyncWord, air, sizeof(air), capture);
+
+  fsk::Kind kind;
+  TEST_ASSERT_EQUAL_UINT(sizeof(air), fsk::split(capture, frame, kind));
+  TEST_ASSERT_TRUE(kind == fsk::Kind::Adsl);
+  TEST_ASSERT_EQUAL_MEMORY(air, frame, sizeof(air));
+}
+
+void test_shared_sync_word_tolerates_few_errors_and_drops_noise() {
+  uint8_t air[flarm::kFrameBytes] = {};
+  flarm::buildFrame(sampleState(), flarm::Format::V7, air);
+  uint8_t capture[fsk::kCaptureBytes], frame[fsk::kFlarmAirBytes];
+  captureOf(fsk::kFlarmSyncWord, air, sizeof(air), capture);
+
+  fsk::Kind kind;
+  capture[0] ^= 0x10;
+  capture[2] ^= 0x01;
+  capture[5] ^= 0x80;                  // the third in the rest of the sync word
+  TEST_ASSERT_EQUAL_UINT(sizeof(air), fsk::split(capture, frame, kind));
+  TEST_ASSERT_TRUE(kind == fsk::Kind::Flarm);
+  capture[3] ^= 0x08;                  // one too many
+  TEST_ASSERT_EQUAL_UINT(0, fsk::split(capture, frame, kind));
+  TEST_ASSERT_TRUE(kind == fsk::Kind::None);
+
+  uint32_t random = 1;
+  unsigned accepted = 0;
+  for (int n = 0; n < 20000; ++n) {
+    for (uint8_t& b : capture) {
+      random = random * 1103515245u + 12345u;
+      b = uint8_t(random >> 16);
+    }
+    accepted += fsk::split(capture, frame, kind) != 0;
+  }
+  TEST_ASSERT_EQUAL_UINT(0, accepted);
+}
+
 void test_fanet_tracking_round_trip() {
   const fanet::Identity id{0xBD, 0x080B};
   fanet::State s;
@@ -1137,6 +1220,9 @@ int main(int, char**) {
   RUN_TEST(test_flarm_rejects_a_wrong_clock);
   RUN_TEST(test_flarm_flight_state_is_the_callers);
   RUN_TEST(test_geoid_separation);
+  RUN_TEST(test_shared_sync_word_receives_flarm);
+  RUN_TEST(test_shared_sync_word_receives_ads_l);
+  RUN_TEST(test_shared_sync_word_tolerates_few_errors_and_drops_noise);
   RUN_TEST(test_fanet_tracking_round_trip);
   RUN_TEST(test_fanet_weather_decode);
   RUN_TEST(test_fanet_ground_tracking_has_no_altitude);

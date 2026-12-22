@@ -430,9 +430,9 @@
       <div class=row id=rxProtoRow>
         <div class=lb><b data-i18n=protocol></b><small data-i18n=protocolHint></small></div>
         <div class=ctl><select id=rxProto class=w-sel>
-          <option value=0>FLARM</option>
+          <option value=0 id=rxFlarm>FLARM</option>
           <option value=1 data-i18n=rxFanet></option>
-          <option value=2>ADS-L</option>
+          <option value=2 id=rxAdsl>ADS-L</option>
         </select></div>
       </div>
     </details>
@@ -1047,6 +1047,10 @@ function onHello(m){
   $('ldrRow').hidden = !(m.caps || []).includes('ldr');
   $('autoRxRow').hidden = !(m.caps || []).includes('autorx');
   $('hapticRow').hidden = !(m.caps || []).includes('haptic');
+  // Newer firmware receives FLARM and ADS-L together and has no choice of one.
+  const rxBoth = (m.caps || []).includes('rxboth');
+  PROTO[0] = $('rxFlarm').textContent = rxBoth ? 'FLARM + ADS-L' : 'FLARM';
+  $('rxAdsl').hidden = $('rxAdsl').disabled = rxBoth;
   // Likewise the way back to the device's own address, and the test switch.
   $('idResetRow').hidden = !(m.caps || []).includes('idreset');
   $('dbgAnyRow').hidden  = !(m.caps || []).includes('anyaddr');

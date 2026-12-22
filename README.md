@@ -344,7 +344,9 @@ With **Enable reception** on, the beacon passes what it hears to your
 navigation app as standard traffic sentences; with FANET, weather stations
 too. The settings page lists it under **Received stations**.
 
-- **Only one protocol at a time.** The device has one radio.
+- **FLARM and ADS-L together, or FANET.** The device has one radio. It listens
+  on one of the two FLARM and ADS-L frequencies at a time, mostly on FLARM's,
+  so ADS-L aircraft show up less regularly.
 - **It costs battery**, more than anything else the beacon does.
 - **It does not warn you.** It forwards what it hears and leaves the judgement
   to your app. Treat what you see as incomplete, always.
