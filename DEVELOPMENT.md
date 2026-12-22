@@ -1596,11 +1596,11 @@ What is sent when:
 
 | | Frequency | Due, ms into the second | Measured on the air |
 |---|---|---|---|
-| FANET | 868.2 MHz | 180 to 300, when due | 258 to 336 |
-| FLARM | 868.2 MHz | 470 to 540, every second; 430 to 495 ahead of an early ADS-L frame on 868.2 | 486 to 568; not yet |
-| ADS-L, early | 868.4 MHz, one in four 868.2 | 630 to 715, every other second on average | not yet |
-| ADS-L, late | 868.2 MHz, one in four 868.4 | 825 to 900, in the other seconds; 805 to 920 with a pulse-per-second clock | 856 to 911 |
-| ADS-L LDR | 869.525 MHz | 710 to 775 when the other ADS-L frame is late, 825 to 900 when it is early | 733 to 806; not yet |
+| FANET | 868.2 MHz | 125 to 250, when due | not yet |
+| FLARM | 868.2 MHz | 425 to 590, every second; 425 to 505 ahead of an early ADS-L frame on 868.2 | not yet |
+| ADS-L, early | 868.4 MHz, one in four 868.2 | 640 to 715, every other second on average | not yet |
+| ADS-L, late | 868.2 MHz, one in four 868.4 | 836 to 911, in the other seconds | not yet |
+| ADS-L LDR | 869.525 MHz | 738 to 809, every second | not yet |
 | FLARM, second slot | 868.4 MHz | 1000 to 1110, every second, keyed with the second before | 1007 to 1132 |
 
 A frame is on the air some 20 ms after it is due: 9 ms to set the modem up,
@@ -1626,9 +1626,17 @@ the seconds in slot 1 against 55 % in slot 0 (issue 12). With the format set to 
 carry different formats, and which gets which is pseudo-random per second
 (`proto::flarm::alternateFormat()`). A regular pattern met receivers in step:
 the ground station listens to one slot a second, the other one the next, and
-with the formats swapping by second it only ever heard V7. FANET's window starts at
-180 ms, to leave the radio to that frame. LoRa is not slotted, but
-it occupies the radio for tens of milliseconds and is kept clear of the rest.
+with the formats swapping by second it only ever heard V7.
+
+LoRa is not slotted, but it occupies the radio for tens of milliseconds and is
+kept clear of the rest. FANET's window opens at 125 ms, when FLARM's frame of
+the slot before is either under way or given up; if it is still on the air,
+FANET waits. It has let go of the radio by 390 ms at the latest. The deadline
+of 330 ms is early on purpose: beacons that send FANET in the same second meet
+again every five seconds, and one that finds no gap by the deadline moves to
+the next second, out of step with the others. In a simulated crowd of 10
+beacons and 20 FLARM devices 16 % of the FANET frames collided with it, 33 %
+with a deadline of 380 ms; **not measured on a device.**
 
 **ADS-L in the other slot.** ADS-L goes out once a second and changes its
 frequency with every frame (C.2.5). The slot that goes with a frequency in the
@@ -1638,29 +1646,34 @@ XC Tracer has it receiving ADS-L on 868.2 MHz before 800 ms (SoftRF-MB issue
 26). Up to 0.7.0 they could not hear this beacon in ADS-L at all. So one frame
 in every four is swapped into the other slot (`timing::AdslSchedule`), at a
 random place in the block and on 868.2 and 868.4 MHz in turn. In a swapped
-second with the early frame on 868.2, FLARM's frame on that frequency moves
-forward to leave it its 100 ms of rest.
+second with the early frame on 868.2, FLARM's frame on that frequency is due
+by 505 ms, to leave it its 100 ms of rest.
 
-Both ADS-L windows are as close to 800 ms as the clock and the emission allow.
-They are not narrower because a beacon is deaf for some 36 ms while it sends:
+The low data rate frame has the middle, around 800 ms, and the two ADS-L
+windows lie on either side of it. What mirrors at 800 ms is the time on the
+air, typically 662 to 742 ms, 760 to 840 for the low data rate frame, and 858
+to 938. The rest of slot 0 belongs to FLARM. Both ADS-L windows are 75 ms wide
+and not narrower because a beacon is deaf for some 36 ms while it sends:
 in a narrow window two beacons send at the same moment more often and miss
 each other. If the channel is busy, the backoff of 15 to 250 ms rarely leaves
 room for a second attempt in the same window.
 
 The share of a quarter is a compromise found by simulation, **not measured on
 a device**: seconds with a frame received went from 94 to 71 % for SoftRF with
-two beacons in the air and from 62 to 52 % in a crowd of 10 beacons and 20
+two beacons in the air and from 62 to 51 % in a crowd of 10 beacons and 20
 FLARM devices, while GATAS with two radios went from never to a frame within
-the last 10 s for 87 and 35 % of the time.
+the last 10 s for 87 and 34 % of the time.
 
 Nobody hops on the low data rate channel, so the two slots mean nothing to it.
 The spec defines no time slot for it either, but describes its receivers as
 listening in the Direct slot, 450 to 1000 ms (G.2.3), so that is where the
-frame goes: on the side of 800 ms that the other ADS-L frame leaves free. A
-frame occupies the radio for up to 46 ms, from setting up the modem to being back in receive. The host
-test holds the end of each window that far from the start of the next, and
-the deadline from the next one's deadline: a frame that had to wait until its
-deadline may delay the next one, which then still fits before its own.
+frame goes, in the same window every second. That window overlaps the other two
+by a little; the frame that finds the radio taken waits for it. A frame
+occupies the radio for up to 46 ms, from setting up the modem to being back in
+receive. The host test holds the end of every other window that far from the
+start of the next, and all deadlines that far from each other: a frame that
+had to wait until its deadline may delay the next one, which then still fits
+before its own.
 
 ### Where the second starts
 
