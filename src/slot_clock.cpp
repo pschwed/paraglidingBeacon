@@ -70,26 +70,28 @@ uint32_t SecondClock::msIntoSecond(uint32_t nowMs) const {
 }
 
 // ---------------------------------------------------------------------------
-bool SlotTimer::due(const SecondClock& clock, const Window& window,
-                    uint32_t nowMs, uint32_t entropy) {
-  if (!clock.synced(nowMs)) {
-    armed_ = false;
-    seen_  = false;
-    return false;
-  }
-
-  const uint32_t start = clock.secondStart(nowMs);
-
+bool SecondWatch::isNew(uint32_t start) {
   // The reference moves by a few milliseconds from report to report, so two
   // readings belong to the same second when they are close, not when they are
   // equal. The subtraction wraps in either direction.
   const uint32_t apart = start - second_;
-  const bool sameSecond = seen_ && (apart < 500U || apart > 0xFFFFFFFFU - 500U);
+  if (seen_ && (apart < 500U || apart > 0xFFFFFFFFU - 500U)) return false;
+  second_ = start;
+  seen_   = true;
+  return true;
+}
 
-  if (!sameSecond) {
+// ---------------------------------------------------------------------------
+bool SlotTimer::due(const SecondClock& clock, const Window& window,
+                    uint32_t nowMs, uint32_t entropy) {
+  if (!clock.synced(nowMs)) {
+    armed_ = false;
+    second_.reset();
+    return false;
+  }
+
+  if (second_.isNew(clock.secondStart(nowMs))) {
     const uint32_t span = uint32_t(window.end) - uint32_t(window.begin);
-    second_ = start;
-    seen_   = true;
     armed_  = true;
     offset_ = uint16_t(window.begin + (span ? entropy % span : 0U));
   }
@@ -107,12 +109,50 @@ bool SlotTimer::due(const SecondClock& clock, const Window& window,
 
 bool SlotTimer::defer(const SecondClock& clock, const Window& window,
                       uint32_t nowMs, uint32_t delayMs) {
-  if (!clock.synced(nowMs) || !seen_) return false;
+  if (!clock.synced(nowMs) || !second_.started()) return false;
   const uint32_t target = clock.msIntoSecond(nowMs) + delayMs;
   if (target >= window.deadline) return false;
   offset_ = uint16_t(target);
   armed_  = true;
   return true;
+}
+
+// ---------------------------------------------------------------------------
+void AdslSchedule::follow(const SecondClock& clock, uint32_t nowMs) {
+  if (!clock.synced(nowMs)) {
+    second_.reset();
+    return;
+  }
+  if (second_.isNew(clock.secondStart(nowMs))) current_ = next_;
+}
+
+void AdslSchedule::done(uint32_t entropy) {
+  if (inBlock_ == kAdslSwapBlock) {
+    inBlock_     = 0;
+    swapUpper_   = !swapUpper_;
+    swappedOnce_ = false;
+  }
+
+  // Every other frame of the block is on the frequency to be swapped. Each of
+  // those still to come, this one included, is as likely as the others.
+  next_.upper = !current_.upper;
+  const unsigned candidates = (kAdslSwapBlock - inBlock_ + 1) / 2;
+  const bool swap = !swappedOnce_ && next_.upper == swapUpper_ && entropy % candidates == 0;
+  if (swap) swappedOnce_ = true;
+  next_.early = next_.upper != swap;
+  ++inBlock_;
+}
+
+// ---------------------------------------------------------------------------
+bool AdslReceivePlan::upper(const SecondClock& clock, uint32_t nowMs, uint32_t entropy) {
+  // Slot 1 runs on into the next second, so the change is made after it.
+  const uint32_t ms    = clock.msIntoSecond(nowMs);
+  const uint32_t start = nowMs - ms - (ms < kAdslRxPlanFromMs ? 1000U : 0U);
+  if (second_.isNew(start)) {
+    stay_ = entropy % 4 == 0 ? Stay::Lower : entropy % 4 == 1 ? Stay::Upper : Stay::No;
+  }
+  if (stay_ == Stay::No) return adslRxUpper(ms);
+  return stay_ == Stay::Upper;
 }
 
 }  // namespace timing

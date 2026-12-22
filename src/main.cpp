@@ -73,8 +73,10 @@ timing::SlotTimer   flarmUpperSlot;
 timing::SlotTimer   adslSlot;
 timing::SlotTimer   ldrSlot;
 
-// ADS-L alternates between its two channels from one frame to the next.
-bool adslUpperChannel = false;
+// Which channel and slot the ADS-L frame of this second has, and what the
+// other frames do to make way for it.
+timing::AdslSchedule    adslSchedule;
+timing::AdslReceivePlan adslReceivePlan;
 
 // Last idle (no-motion) tracking emission per protocol; see idleTrackingDue().
 uint32_t lastIdleFlarmMs = 0;
@@ -1666,10 +1668,15 @@ void sendFlarmIn(bool upper) {
 
   // Once per second in each slot, at a random moment inside it. Receivers are
   // on each frequency only for that part of the second.
-  const timing::Window& window = upper ? timing::kFlarmUpperWindow : timing::kFlarmWindow;
+  // In slot 0 the frame makes way for an ADS-L frame on the same frequency.
+  const uint32_t now = millis();
+  adslSchedule.follow(utcClock, now);
+  const timing::Window& window = upper        ? timing::kFlarmUpperWindow
+                                 : cfg.adslOn ? adslSchedule.flarmWindow()
+                                              : timing::kFlarmWindow;
   timing::SlotTimer& slot = upper ? flarmUpperSlot : flarmSlot;
   uint32_t& lastIdle = upper ? lastIdleFlarmUpperMs : lastIdleFlarmMs;
-  if (!slot.due(utcClock, window, millis(), uint32_t(random(0x7FFFFFFF)))) return;
+  if (!slot.due(utcClock, window, now, uint32_t(random(0x7FFFFFFF)))) return;
 
   // Full cadence while moving; one frame every ten seconds while lying still.
   if (!motionActive() && !idleTrackingDue(lastIdle)) return;
@@ -1801,29 +1808,28 @@ void sendAdsl() {
   if (!cfg.adslOn || !radio.ready() || !haveFix()) return;
   if (!gps.date.isValid() || !gps.time.isValid()) return;
 
-  // The two channels take turns, and each belongs to a different slot: the
-  // upper one to the first, the lower one to the second, which is the reverse
-  // of FLARM and what receivers that hop between them expect. A clock that
-  // runs from the pulse line can use more of the second slot.
+  // The two channels take turns, and so, less regularly, do the two slots,
+  // see timing::AdslSchedule. A clock that runs from the pulse line can use
+  // more of the second slot.
   const uint32_t now = millis();
-  const timing::Window& window =
-      adslUpperChannel         ? timing::kAdslUpperWindow
-      : utcClock.precise(now)  ? timing::kAdslLowerWindowPrecise
-                               : timing::kAdslLowerWindow;
+  adslSchedule.follow(utcClock, now);
+  const timing::Window& window = adslSchedule.window(utcClock.precise(now));
   if (!adslSlot.due(utcClock, window, now, uint32_t(random(0x7FFFFFFF)))) return;
   if (!adslDue(lastIdleAdslMs)) return;
 
   uint8_t frame[proto::ads_l::kFrameBytes];
   buildAdslFrame(frame);
 
-  const Radio::Result r = radio.sendAdsl(frame, sizeof(frame), adslUpperChannel);
-  debugTx(adslUpperChannel ? "adsl-upper" : "adsl-lower", r, now);
+  const Radio::Result r = radio.sendAdsl(frame, sizeof(frame), adslSchedule.upper());
+  debugTx(adslSchedule.upper() ? (adslSchedule.early() ? "adsl-upper" : "adsl-upper-late")
+                               : (adslSchedule.early() ? "adsl-lower-early" : "adsl-lower"),
+          r, now);
   if (r == Radio::Result::Busy &&
       adslSlot.defer(utcClock, window, millis(), radio.retryDelayMs())) return;
 
   lastIdleAdslMs = millis();
   if (r == Radio::Result::Sent) flashTx();
-  adslUpperChannel = !adslUpperChannel;
+  adslSchedule.done(uint32_t(random(0x7FFFFFFF)));
 }
 
 // The same frame on the low data rate channel in the O-band. Independent of
@@ -1832,8 +1838,10 @@ void sendAdslLdr() {
   if (!cfg.adslLdrOn || !radio.ready() || !haveFix()) return;
   if (!gps.date.isValid() || !gps.time.isValid()) return;
 
-  if (!ldrSlot.due(utcClock, timing::kAdslLdrWindow, millis(),
-                   uint32_t(random(0x7FFFFFFF)))) return;
+  const uint32_t now = millis();
+  adslSchedule.follow(utcClock, now);
+  const timing::Window& window = cfg.adslOn ? adslSchedule.ldrWindow() : timing::kAdslLdrWindow;
+  if (!ldrSlot.due(utcClock, window, now, uint32_t(random(0x7FFFFFFF)))) return;
   if (!adslDue(lastIdleLdrMs)) return;
 
   uint8_t frame[proto::ads_l::kFrameBytes];
@@ -1843,7 +1851,7 @@ void sendAdslLdr() {
   const Radio::Result r = radio.sendAdslLdr(frame, sizeof(frame));
   debugTx("adsl-ldr", r, txStartMs);
   if (r == Radio::Result::Busy &&
-      ldrSlot.defer(utcClock, timing::kAdslLdrWindow, millis(), radio.retryDelayMs())) return;
+      ldrSlot.defer(utcClock, window, millis(), radio.retryDelayMs())) return;
 
   lastIdleLdrMs = millis();
   if (r == Radio::Result::Sent) flashTx();
@@ -2436,10 +2444,11 @@ void pollRadio() {
   fanetNeighbours.tick(millis(), countingNeighbours(), radio.loadPercent());
   // FLARM and ADS-L are received on the channel of the slot that is on. Without
   // the time there is nothing to decode a FLARM frame with anyway.
-  if (utcClock.synced(millis())) {
-    const uint32_t ms = utcClock.msIntoSecond(millis());
-    radio.setRxUpper(radio.listening() == Radio::Mode::Adsl ? timing::adslRxUpper(ms)
-                                                            : timing::flarmRxUpper(ms));
+  const uint32_t now = millis();
+  if (utcClock.synced(now)) {
+    radio.setRxUpper(radio.listening() == Radio::Mode::Adsl
+                         ? adslReceivePlan.upper(utcClock, now, uint32_t(random(0x7FFFFFFF)))
+                         : timing::flarmRxUpper(utcClock.msIntoSecond(now)));
   }
 #if BENCH_KEYS
   // Each pretended device sends every ten seconds, and is only heard while

@@ -86,6 +86,8 @@ SLOTS = {
     "flarm7-upper": (800, 1200),
     "adsl-upper": (450, 800),
     "adsl-lower": (800, 1000),
+    "adsl-lower-early": (450, 800),  # swapped, see AdslSchedule
+    "adsl-upper-late":  (800, 1000),
     "adsl-ldr":   (450, 1000),
     "fanet":      (0, 1000),
 }
@@ -166,7 +168,7 @@ def main():
         rows = tx[kind]
         sent = [r for r in rows if r[3] == "sent"]
         lo, hi = SLOTS.get(kind, (0, 1000))
-        line = "tx %-10s n=%3d sent=%3d" % (kind, len(rows), len(sent))
+        line = "tx %-16s n=%3d sent=%3d" % (kind, len(rows), len(sent))
         if sent:
             calls = [r[0] if r[0] >= lo - 200 else r[0] + 1000 for r in sent]
             bias = sorted(((c - r[1] + 500) % 1000) - 500 for c, r in zip(calls, sent))
