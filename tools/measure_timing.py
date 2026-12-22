@@ -11,10 +11,14 @@ clock, corrects that clock by NTP, and reports
   * where in the true UTC second each transmission started, against the slot
     it belongs in.
 
-Windows only (it reads the precise system clock through kernel32). Needs
-pyserial. The beacon needs a fix: put it where it sees the sky.
+Runs on Windows and macOS. Needs pyserial. The beacon needs a fix: put it
+where it sees the sky. Without a port it looks for the beacon itself; the
+number is how many seconds to measure, 120 if left out.
 
-    python measure_timing.py COM15 120
+    python measure_timing.py 240                         Windows
+    python measure_timing.py COM15 240
+    python3 measure_timing.py 240                        macOS
+    python3 measure_timing.py /dev/cu.usbmodem1101 240
 """
 import ctypes
 import socket
@@ -23,17 +27,39 @@ import sys
 import time
 
 import serial
+from serial.tools import list_ports
 
 NTP_HOSTS = ("ptbtime1.ptb.de", "ptbtime2.ptb.de", "time.cloudflare.com", "time.google.com")
 NTP_EPOCH = 2208988800
 
-_filetime = ctypes.c_uint64()
+# What the firmware calls itself on USB: the first of "hwids" in
+# boards/t1000e.json.
+BEACON_USB_ID = (0x239A, 0x8029)
+
+if sys.platform == "win32":
+    _filetime = ctypes.c_uint64()
+
+    def now():
+        """UTC as unix seconds from the precise Windows clock. time.time() can
+        be as coarse as 16 ms there, depending on the Python version."""
+        ctypes.windll.kernel32.GetSystemTimePreciseAsFileTime(ctypes.byref(_filetime))
+        return _filetime.value / 1e7 - 11644473600.0
+else:
+    def now():
+        """UTC as unix seconds. Outside Windows time.time() is precise."""
+        return time.time()
 
 
-def now():
-    """UTC as unix seconds from the precise Windows clock."""
-    ctypes.windll.kernel32.GetSystemTimePreciseAsFileTime(ctypes.byref(_filetime))
-    return _filetime.value / 1e7 - 11644473600.0
+def find_port():
+    """The serial port of the one beacon that is plugged in."""
+    ports = sorted(list_ports.comports())
+    found = [p.device for p in ports if (p.vid, p.pid) == BEACON_USB_ID]
+    if len(found) == 1:
+        return found[0]
+    if found:
+        sys.exit("more than one beacon found, name the port: " + ", ".join(found))
+    sys.exit("no beacon found, name the port if it is one of these: "
+             + (", ".join(p.device for p in ports) or "(no serial ports)"))
 
 
 def ntp_query(host, timeout=1.0):
@@ -94,8 +120,11 @@ SLOTS = {
 
 
 def main():
-    port = sys.argv[1] if len(sys.argv) > 1 else "COM15"
-    seconds = float(sys.argv[2]) if len(sys.argv) > 2 else 120.0
+    args = sys.argv[1:]
+    # A number on its own is the duration, anything else in front is the port.
+    port = args.pop(0) if args and not args[0].isdigit() else find_port()
+    seconds = float(args[0]) if args else 120.0
+    print("beacon on", port)
 
     offset, rtt, spread = ntp_offset()
     print("computer clock is %+.1f ms from NTP (round trip %.1f ms, servers agree within %.1f ms)"

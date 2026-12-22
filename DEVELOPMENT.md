@@ -1527,10 +1527,12 @@ answer comes up and can be asked. Half a minute of running clears the count.
 
 `tools/measure_timing.py` reads these lines, corrects the computer's clock by
 NTP, and reports how long the position sentence takes and where in the true
-UTC second every transmission was on the air:
+UTC second every transmission was on the air. It runs on Windows and macOS
+(`python3` there) and finds the beacon's port itself; to choose one, put it in
+front of the seconds, as in `COM15 240` or `/dev/cu.usbmodem1101 240`:
 
 ```
-python tools/measure_timing.py COM15 240
+python tools/measure_timing.py 240
 gga .000  n=240  earliest   38.4  5%   39.5  median   44.8  95%   49.0 ms after the fix
 tx flarm7     n= 22 sent= 22  on air  486.. 568 ms of the true second, slot 400..800, outside 0  ...  own clock -1 ms from UTC
 ```
