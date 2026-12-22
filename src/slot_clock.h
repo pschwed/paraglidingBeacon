@@ -221,22 +221,22 @@ constexpr Window kFanetWindow     {125, 250, 330};
 // in the second, to keep it off FANET's frequency: Skytraxx 5, Oudie N and the
 // current Maxx II were logged between 840 and 1320 ms on 868.4 (SoftRF-MB
 // issue 13, October 2026). Listening on 868.2 alone, this beacon never heard
-// them. So the receiver follows the slots, with the upper channel kept until
-// 1350 ms for the late ones. ADS-L is the other way round: 868.4 in its first
-// slot, 450 to 800 ms, and 868.2 in its second. Not every sender keeps to that
-// order, see AdslReceivePlan.
-constexpr uint32_t kFlarmUpperFromMs  = 790;
-constexpr uint32_t kFlarmUpperUntilMs = 350;     // of the next second
-constexpr uint32_t kAdslUpperFromMs   = 420;
-constexpr uint32_t kAdslUpperUntilMs  = 800;
-constexpr uint32_t kAdslRxPlanFromMs  = 350;     // before the first slot opens
+// them. So the receiver follows the slots, with the upper channel kept until the
+// next slot 0 opens, for the late ones. ADS-L is the other way round: 868.4 in
+// its first slot, 450 to 800 ms, and 868.2 in its second. Not every sender
+// keeps to that order, see AdslReceivePlan.
+//
+// These two moments are the only ones at which the receiver changes frequency,
+// for either protocol. The change itself takes the radio some milliseconds, so
+// a frame at the very start of a slot is missed.
+constexpr uint32_t kRxSlot0FromMs = 400;
+constexpr uint32_t kRxSlot1FromMs = 800;         // to 400 of the next second
 
-constexpr bool flarmRxUpper(uint32_t msIntoSecond) {
-  return msIntoSecond >= kFlarmUpperFromMs || msIntoSecond < kFlarmUpperUntilMs;
+constexpr bool rxInSlot0(uint32_t msIntoSecond) {
+  return msIntoSecond >= kRxSlot0FromMs && msIntoSecond < kRxSlot1FromMs;
 }
-constexpr bool adslRxUpper(uint32_t msIntoSecond) {
-  return msIntoSecond >= kAdslUpperFromMs && msIntoSecond < kAdslUpperUntilMs;
-}
+constexpr bool flarmRxUpper(uint32_t msIntoSecond) { return !rxInSlot0(msIntoSecond); }
+constexpr bool adslRxUpper(uint32_t msIntoSecond)  { return rxInSlot0(msIntoSecond); }
 
 // Notices when a new UTC second has begun.
 class SecondWatch {
@@ -320,8 +320,8 @@ class AdslSchedule {
 // One radio, one frequency at a time, and senders of either order. Half of the
 // seconds follow ADS-L's slots; in the others the receiver stays on one of the
 // two frequencies throughout, which catches a frame on it in whichever slot it
-// comes. Drawn anew for every second: a fixed rhythm would fall into step with
-// a sender's, and then never hear it.
+// comes. Drawn anew every second as slot 0 opens: a fixed rhythm would fall
+// into step with a sender's, and then never hear it.
 class AdslReceivePlan {
  public:
   // Whether to listen on 868.4 MHz now.

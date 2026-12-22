@@ -145,9 +145,9 @@ void AdslSchedule::done(uint32_t entropy) {
 
 // ---------------------------------------------------------------------------
 bool AdslReceivePlan::upper(const SecondClock& clock, uint32_t nowMs, uint32_t entropy) {
-  // Slot 1 runs on into the next second, so the change is made after it.
+  // Slot 1 runs on into the next second, so a plan holds until slot 0 opens.
   const uint32_t ms    = clock.msIntoSecond(nowMs);
-  const uint32_t start = nowMs - ms - (ms < kAdslRxPlanFromMs ? 1000U : 0U);
+  const uint32_t start = nowMs - ms - (ms < kRxSlot0FromMs ? 1000U : 0U);
   if (second_.isNew(start)) {
     stay_ = entropy % 4 == 0 ? Stay::Lower : entropy % 4 == 1 ? Stay::Upper : Stay::No;
   }

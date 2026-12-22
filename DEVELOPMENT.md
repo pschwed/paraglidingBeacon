@@ -1824,13 +1824,18 @@ Both have two slots a second on two channels: FLARM 400 to 800 ms on 868.2 and
 as well send FLARM only in the second slot, on 868.4 (Skytraxx 5, Oudie N,
 Maxx II, logged in SoftRF-MB issue 13), seen up to 1320 ms. Up to 0.6.0 the
 receiver stayed on 868.2 and never heard them (issue 11). It follows the
-slots now, `timing::flarmRxUpper()` and `adslRxUpper()`: 868.4 from 790 to
-1350 ms for FLARM. Tried on a T1000-E with 0.7.0: two changes a second, all own frames
-in their slots, the ground station decodes all three protocols. Receiving a
-Skytraxx has not been tried, none was at hand.
+slots now, `timing::flarmRxUpper()` and `adslRxUpper()`, and changes frequency
+at 400 and 800 ms only, for either protocol: 868.4 from 800 to 1400 ms for
+FLARM. Up to 0.7.0 it was 790 to 1350 ms for FLARM and 420 to 800 for ADS-L.
+The change takes the radio some 15 ms (estimated, **not measured**), so a
+FLARM frame in the first 15 ms or so of either slot is missed.
+
+Tried on a T1000-E with 0.7.0 and its times: two changes a second, all own
+frames in their slots, the ground station decodes all three protocols.
+Receiving a Skytraxx has not been tried, none was at hand.
 
 For ADS-L the slots alone would miss every sender that uses FLARM's order. So
-the receiver draws for each second, from 350 ms on, how it listens
+the receiver draws for each second, from 400 ms on, how it listens
 (`timing::AdslReceivePlan`):
 
 | Share | Before 800 ms | After 800 ms |

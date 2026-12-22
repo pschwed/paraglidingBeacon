@@ -587,17 +587,19 @@ void test_adsl_goes_out_once_a_second_in_the_window_of_its_slot() {
 // ---------------------------------------------------------------------------
 extern "C" void test_flarm_is_received_on_the_channel_of_its_slot() {
   TEST_ASSERT_FALSE(timing::flarmRxUpper(400));      // slot 0, 868.2
-  TEST_ASSERT_FALSE(timing::flarmRxUpper(789));
-  TEST_ASSERT_TRUE(timing::flarmRxUpper(790));       // slot 1, 868.4
+  TEST_ASSERT_FALSE(timing::flarmRxUpper(799));
+  TEST_ASSERT_TRUE(timing::flarmRxUpper(800));       // slot 1, 868.4
   TEST_ASSERT_TRUE(timing::flarmRxUpper(999));
   TEST_ASSERT_TRUE(timing::flarmRxUpper(320));       // a late one, 1320 ms
-  TEST_ASSERT_FALSE(timing::flarmRxUpper(350));
+  TEST_ASSERT_TRUE(timing::flarmRxUpper(399));
 }
 
 void test_adsl_is_received_on_the_channel_of_its_slot() {
   TEST_ASSERT_FALSE(timing::adslRxUpper(100));
-  TEST_ASSERT_TRUE(timing::adslRxUpper(600));        // first slot, 868.4
-  TEST_ASSERT_FALSE(timing::adslRxUpper(850));       // second slot, 868.2
+  TEST_ASSERT_FALSE(timing::adslRxUpper(399));
+  TEST_ASSERT_TRUE(timing::adslRxUpper(400));        // first slot, 868.4
+  TEST_ASSERT_TRUE(timing::adslRxUpper(799));
+  TEST_ASSERT_FALSE(timing::adslRxUpper(800));       // second slot, 868.2
 }
 
 void test_adsl_reception_follows_the_slots_or_stays_on_a_channel() {
@@ -606,26 +608,26 @@ void test_adsl_reception_follows_the_slots_or_stays_on_a_channel() {
   unsigned slots = 0, lower = 0, upper = 0;
   uint32_t random = 1;
   constexpr uint32_t kSeconds = 4000;
+  bool last = false;
   for (uint32_t s = 0; s < kSeconds; ++s) {
     c.onReport(reportAt(s));
-    // One plan from 350 ms to 350 ms of the next second. Only the first call
+    // One plan from 400 ms to 400 ms of the next second. Only the first call
     // of it takes the random number.
     bool at[3] = {};
-    unsigned changes = 0;
-    bool last = false;
-    for (uint32_t ms = 350; ms < 1350; ms += 10) {
+    for (uint32_t ms = 400; ms < 1400; ++ms) {
       random = random * 1103515245u + 12345u;
       if (ms == 1050) c.onReport(reportAt(s + 1));
       const bool up = p.upper(c, kOrigin + s * 1000 + ms, random >> 16);
-      if (ms > 350 && up != last) ++changes;
+      // A change of plan or of slot, and at no other time.
+      if ((s > 0 || ms > 400) && up != last) TEST_ASSERT_TRUE(ms == 400 || ms == 800);
       last = up;
-      if (ms == 410)  at[0] = up;
-      if (ms == 700)  at[1] = up;
+      if (ms == 400)  at[0] = up;
+      if (ms == 799)  at[1] = up;
       if (ms == 1200) at[2] = up;
     }
-    if      (!at[0] && at[1] && !at[2])  { ++slots; TEST_ASSERT_EQUAL_UINT32(2, changes); }
-    else if (!at[0] && !at[1] && !at[2]) { ++lower; TEST_ASSERT_EQUAL_UINT32(0, changes); }
-    else if (at[0] && at[1] && at[2])    { ++upper; TEST_ASSERT_EQUAL_UINT32(0, changes); }
+    if      (at[0] && at[1] && !at[2])   ++slots;
+    else if (!at[0] && !at[1] && !at[2]) ++lower;
+    else if (at[0] && at[1] && at[2])    ++upper;
     else TEST_FAIL_MESSAGE("neither the slots nor one channel");
   }
   TEST_ASSERT_UINT32_WITHIN(kSeconds / 25, kSeconds / 2, slots);
