@@ -11,6 +11,11 @@ class Lr1110Modem : public LR1110 {
  public:
   using LR1110::LR1110;
   int16_t usePacketType(uint8_t type) { return setPacketType(type); }
+  float   fskSyncRssi() {
+    float rssi = 0;
+    (void)getPacketStatusGFSK(&rssi, nullptr, nullptr, nullptr);
+    return rssi;
+  }
 };
 
 class Lr2021Modem : public LR2021 {
@@ -18,6 +23,13 @@ class Lr2021Modem : public LR2021 {
   using LR2021::LR2021;
   int16_t usePacketType(uint8_t type) {
     return SPIcommand(RADIOLIB_LR2021_CMD_SET_PACKET_TYPE, true, &type, 1);
+  }
+  float fskSyncRssi() {
+    // The library keeps its own reader of this private. Bytes 0 and 1 are the
+    // length, 2 the average, 3 the value at the sync word, 4 the last bits.
+    uint8_t status[6] = {};
+    (void)SPIcommand(RADIOLIB_LR2021_CMD_GET_GFSK_PACKET_STATUS, false, status, sizeof(status));
+    return float(uint16_t(status[3]) << 1 | (status[4] & 0x01)) / -2.0f;
   }
   // GFSK packet parameters with the preamble detector off, which the library
   // does not offer. Fixed length, no address filter, no CRC, no whitening.
@@ -188,6 +200,7 @@ class Driver : public ChipDriver {
   size_t frameLength() override { return chip_.getPacketLength(); }
   int16_t readFrame(uint8_t *buf, size_t len) override { return chip_.readData(buf, len); }
   float frameRssi() override { return chip_.getRSSI(); }
+  float fskSyncRssi() override { return chip_.fskSyncRssi(); }
   void clearIrq() override { chip_.clearIrqFlags(Traits::kIrqAll); }
   uint32_t irqFlags() override { return chip_.getIrqFlags(); }
 

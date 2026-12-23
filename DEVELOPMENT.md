@@ -16,7 +16,7 @@ day to day use see [README.md](README.md).
 | ADS-L on the O-band low data rate channel (LDR) | packet and checksum verified on host against the spec's routine; the radio accepts the settings and transmits; **not yet received by anything** |
 | Four GNSS fixes a second (ADS-L position age) | runs on a T1000-E. In one of eight starts the receiver stayed at one a second; since then every setting waits for the receiver's answer |
 | Transmit timing | measured on a T1000-E against NTP-corrected time, see [Where the second starts](#where-the-second-starts) |
-| Receive path | implemented, FLARM and ADS-L together or FANET, off by default. Receiving the two together has not run on a device |
+| Receive path | implemented, FLARM and ADS-L together or FANET, off by default. Receiving the two together measured on a T1000-E at close range and with a weak signal, not on an X1 |
 | NMEA over Bluetooth, configuration page | in use with a Chromium browser on Windows |
 | Build for SoftDevice S140 7.3.0, the one the device is delivered with | runs on hardware, installed with `firmware-full.uf2`; a factory-fresh device with `firmware.uf2` alone not yet tried |
 | Listen before talk, airtime account | host tested; runs on a T1000-E, where listening takes 10 ms a frame; the threshold is unchecked |
@@ -1498,7 +1498,10 @@ V6, V7, alternating and back to the configured one, and `?` lists the keys.
 Neither is stored. `g` prints the GSV sentences, and `n` pretends 4 FANET
 devices in range, then 25, then none. `v` switches receiving for the pilot on
 and changes between FANET and FLARM with ADS-L, and `R` switches it off and on;
-neither is stored. `p` is a short press on the button, `x` switches the device
+neither is stored. `w` compares receiving with the 16 bits FLARM and ADS-L
+share against the whole sync word of either, see
+[Receiving FLARM and ADS-L](#receiving-flarm-and-ads-l), and ends that again.
+`p` is a short press on the button, `x` switches the device
 off, `o` on again while it is charging, and `r` restarts it. Four keys bring
 about faults to see them dealt with: `1` sets the satellite receiver to one fix
 a second, `c` to GPS alone, `d` leaves it alone after switching it on until it
@@ -1844,9 +1847,10 @@ word and say which of the two it is, up to three wrong bits allowed where the
 two differ in 24; the frame behind is moved by six bits, and its checksum has
 the last word, as before.
 
-**That the radio finds a frame by these 16 bits as reliably as by the whole
-sync word is not verified, on neither chip.** The host tests start from the
-bits that follow. Sixteen bits also turn up in noise: about 1.5 times a second
+The LR1110 of a T1000-E finds frames by these 16 bits as well as by the whole
+sync word, as far as the first measurement can tell (below). **On the LR2021 of
+the X1 this is not verified.** The host tests start from the bits that follow.
+Sixteen bits also turn up in noise: about 1.5 times a second
 by calculation where the chip does not ask for a preamble first, each costing
 5 ms, some 1 % of the listening time. The LR2021 of the X1 is such a case, its
 preamble detector has to stay off, see the reports from an X1 above; the
@@ -1884,6 +1888,39 @@ range are 20 FLARM devices, five beacons with this plan and five with 0.7.0.
 The simulation takes the shared sync word to work without losses, all signals
 to be equally strong, two that overlap to be both lost, and 15 ms without
 reception after each change. **Not tried on a device.**
+
+The key `w` of the bench build measures it. The receiver takes turns, 20 s each,
+between the shared bits (`shared`), the whole sync word of FLARM (`flarm`) and
+that of ADS-L (`adsl`), all with the same receive plan, and prints the sums once
+a minute:
+
+```
+rxtest shared <s> s, flarm <n> ok <n>, adsl <n> ok <n>, false <n>, mean <dBm> dBm
+```
+
+That is the time listened, the frames recognised and those decoded, the
+captures that were neither, and the mean signal of the decoded frames. `flarm`
+in the first line compares with `flarm` in the second, `adsl` with `adsl` in the
+third. It needs a fix and another device that sends. Behind
+the line of each frame received with the shared bits stands the second reading
+of the signal, see the end of this section.
+
+Measured with one sender, a beacon with 0.7.0, frames decoded per second:
+
+| | FLARM shared | FLARM whole | ADS-L shared | ADS-L whole |
+|---|---|---|---|---|
+| −28 to −60 dBm, 312, 280 and 280 s | 1.50 | 1.46 | 0.22 | 0.25 |
+| −74 to −86 dBm, 260, 242 and 200 s | 0.54 | 0.57 | 0.10 | 0.09 |
+
+The times are those of shared, whole FLARM and whole ADS-L. ADS-L rests on 17 to
+69 frames each, so smaller differences cannot be ruled out. False captures came
+0.15 times a second with the strong signal and 0.25 with the weak one.
+
+**The signal of ADS-L.** The capture is as long as a FLARM frame, and behind an
+ADS-L frame it ends in noise. The chip's reading for the whole frame then is
+that of the noise: −92 dBm for a sender that had −58 with the whole sync word,
+from the same place. So for ADS-L the reading at the sync word is taken. That
+this one is right has not been measured yet.
 
 This beacon sends FLARM in both slots since 0.6.2, see [Timing and channels](#timing-and-channels).
 
@@ -2200,9 +2237,9 @@ would need protocol version 1, which Issue 1 receivers cannot read.
 - Turn rate is not derived and is transmitted as zero in FLARM V7.
 - FANET cannot be received together with FLARM and ADS-L, which is a property of
   having one radio rather than a software limitation.
-- Receiving FLARM and ADS-L with the 16 bits their sync words share is host
-  tested only. Whether the radio finds frames by them without losing any, and
-  how often noise sets it off, is still to be measured.
+- Receiving FLARM and ADS-L with the 16 bits their sync words share has been
+  measured on one T1000-E with one sender, down to −86 dBm. Weaker signals,
+  several senders and the X1 are still to be tried.
 - The MeshTracker X1 support has not been seen running. The first try on a
   device failed on the board detection, see
   [Telling the boards apart](#telling-the-boards-apart); whether the fix is

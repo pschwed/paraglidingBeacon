@@ -58,6 +58,7 @@ class ChipDriver {
   virtual size_t  frameLength() = 0;
   virtual int16_t readFrame(uint8_t *buf, size_t len) = 0;
   virtual float   frameRssi() = 0;
+  virtual float   fskSyncRssi() = 0;     // of an FSK frame, at its sync word
   virtual void    clearIrq() = 0;
   virtual uint32_t irqFlags() = 0;       // raw, for diagnosis
 

@@ -365,6 +365,30 @@ uint32_t benchPressMs  = 0;    // a press asked for over USB, 0 for none
 uint32_t benchPressFor = 0;    // and how long it lasts
 bool     showGsv       = false;
 uint8_t  fakeNeighbours = 0;   // devices to pretend to hear, see debugCommands
+
+// Compares receiving with the 16 bits FLARM and ADS-L share against receiving
+// with the whole sync word of one of them (key w). The three take turns, in
+// phases that hold whole blocks of the receive plan, so each spends the same
+// time on each channel and hears the same senders from the same place.
+struct RxTest {
+  static constexpr uint32_t kPhaseMs = 20000;   // five blocks of four seconds
+  struct Counts {
+    uint32_t ms;                    // time listened for
+    uint32_t flarm, flarmOk;        // frames recognised, and those decoded
+    uint32_t adsl, adslOk;
+    uint32_t falseSyncs;
+    int32_t  rssiSum;               // of the decoded ones
+  };
+  bool     on      = false;
+  bool     started = false;         // the first phase waits for a slot 0
+  uint8_t  phase   = 0;
+  uint32_t sinceMs = 0;
+  uint32_t falseAt = 0;             // Radio::falseSyncCount() when it began
+  Counts   counts[3] = {};
+};
+RxTest rxTest;
+constexpr Radio::Mode kRxTestModes[] = {Radio::Mode::FlarmAdsl, Radio::Mode::Flarm,
+                                        Radio::Mode::Adsl};
 #endif
 
 bool buttonPressed() {
@@ -2285,6 +2309,9 @@ bool countingNeighbours() {
 }
 
 Radio::Mode wantedRxMode() {
+#if BENCH_KEYS
+  if (rxTest.on) return kRxTestModes[rxTest.phase];
+#endif
   if (!cfg.rxOn) {
     return fanetNeighbours.listening() ? Radio::Mode::Fanet : Radio::Mode::None;
   }
@@ -2435,15 +2462,97 @@ void debugRx(Radio::Mode mode, bool upper, uint32_t heardMs, int16_t rssi) {
   if (rxNote.address != 0) {
     snprintf(who, sizeof(who), "%06lX", (unsigned long)(rxNote.address & 0xFFFFFFUL));
   }
+#if BENCH_KEYS
+  if (radio.listening() == Radio::Mode::FlarmAdsl) {
+    debugLine("rx %s %s end %s ms %s %d dBm %s, %s %d", name, mhz, at, who, int(rssi),
+              rxNote.outcome, mode == Radio::Mode::Adsl ? "end" : "sync",
+              int(radio.lastOtherRssi()));
+    return;
+  }
+#endif
   debugLine("rx %s %s end %s ms %s %d dBm %s", name, mhz, at, who, int(rssi), rxNote.outcome);
 }
+
+#if BENCH_KEYS
+void printRxTest() {
+  static const char* const names[] = {"shared", "flarm", "adsl"};
+  for (int i = 0; i < 3; ++i) {
+    const RxTest::Counts& n = rxTest.counts[i];
+    const uint32_t ok = n.flarmOk + n.adslOk;
+    debugLine("rxtest %-6s %lu s, flarm %lu ok %lu, adsl %lu ok %lu, false %lu, mean %ld dBm",
+              names[i], (unsigned long)((n.ms + 500) / 1000), (unsigned long)n.flarm,
+              (unsigned long)n.flarmOk, (unsigned long)n.adsl, (unsigned long)n.adslOk,
+              (unsigned long)n.falseSyncs, ok ? long(n.rssiSum / int32_t(ok)) : 0L);
+  }
+}
+
+// Ends the phase that is running and counts it. One that was cut short, by the
+// key or because the time was lost, has its frames counted with its time.
+void closeRxTestPhase(uint32_t now) {
+  if (!rxTest.started) return;
+  RxTest::Counts& n = rxTest.counts[rxTest.phase];
+  n.ms         += now - rxTest.sinceMs;
+  n.falseSyncs += radio.falseSyncCount() - rxTest.falseAt;
+  rxTest.started = false;
+}
+
+void toggleRxTest() {
+  if (rxTest.on) {
+    closeRxTestPhase(millis());
+    printRxTest();
+    rxTest.on = false;
+    debugLine("rxtest ended");
+    return;
+  }
+  rxTest    = RxTest{};
+  rxTest.on = true;
+  cfg.rxOn  = true;                 // until the restart, not saved
+  debugLine("rxtest started, results every minute, w ends it");
+}
+
+// Phases begin when slot 0 opens and with a fresh receive plan.
+void tickRxTest(uint32_t now) {
+  if (!rxTest.on) return;
+  if (!utcClock.synced(now)) {
+    closeRxTestPhase(now);
+    return;
+  }
+  const uint32_t ms = utcClock.msIntoSecond(now);
+  if (ms < timing::kRxSlot0FromMs || ms >= timing::kRxSlot0FromMs + 100) return;
+  if (rxTest.started) {
+    // Half a second early will do: the next slot 0 is a second away.
+    if (now - rxTest.sinceMs < RxTest::kPhaseMs - 500) return;
+    closeRxTestPhase(now);
+    rxTest.phase = uint8_t((rxTest.phase + 1) % 3);
+    if (rxTest.phase == 0) printRxTest();
+  }
+  rxTest.started = true;
+  rxTest.sinceMs = now;
+  rxTest.falseAt = radio.falseSyncCount();
+  receivePlan    = timing::ReceivePlan{};
+}
+
+void countRxTest(Radio::Mode from, int16_t rssi) {
+  if (!rxTest.on || !rxTest.started) return;
+  RxTest::Counts& n = rxTest.counts[rxTest.phase];
+  const bool ok = strcmp(rxNote.outcome, "ok") == 0;
+  if (from == Radio::Mode::Flarm) { ++n.flarm; n.flarmOk += ok; }
+  if (from == Radio::Mode::Adsl)  { ++n.adsl;  n.adslOk  += ok; }
+  if (ok) n.rssiSum += rssi;
+}
+#endif
 
 void pollRadio() {
   fanetNeighbours.tick(millis(), countingNeighbours(), radio.loadPercent());
   // FLARM and ADS-L change channel with the slots. Without the time there is
   // nothing to decode a FLARM frame with anyway.
   const uint32_t now = millis();
-  if (radio.listening() == Radio::Mode::FlarmAdsl && utcClock.synced(now)) {
+#if BENCH_KEYS
+  tickRxTest(now);
+#endif
+  const bool slotted = radio.listening() != Radio::Mode::None &&
+                       radio.listening() != Radio::Mode::Fanet;
+  if (slotted && utcClock.synced(now)) {
     radio.setRxUpper(receivePlan.upper(utcClock, now, uint32_t(random(0x7FFFFFFF))));
   }
 #if BENCH_KEYS
@@ -2491,6 +2600,9 @@ void pollRadio() {
   if (!cfg.rxOn) return;
   handleRxFrame(from, frame, len, radio.lastRssi());
   debugRx(from, rxUpper, heardMs, radio.lastRssi());
+#if BENCH_KEYS
+  countRxTest(from, radio.lastRssi());
+#endif
 }
 
 // A frame as the radio delivers it, and the protocol it belongs to.
@@ -3019,6 +3131,9 @@ void debugCommands() {
                   (unsigned long)radio.rxDoneCount(), (unsigned long)radio.falseSyncCount(),
                   unsigned(radio.lastReportedLength()));
         break;
+      case 'w':
+        toggleRxTest();
+        break;
       case 'R':
         cfg.rxOn = !cfg.rxOn;                  // until the restart, not saved
         fanetNeighbours.forget();
@@ -3092,8 +3207,8 @@ void debugCommands() {
         enterStage(Stage::Sensors);
         for (;;) {}
       case '?':
-        debugLine("keys: a = transmit as if flying, f = next FLARM format, t = test traffic, g = GSV, R = receive on/off, v = receive FANET, ADS-L, FLARM, n = 4, 25, no FANET devices, "
-                  "p = press the button, P = hold it 5 s, x = off, r = restart, 1 = receiver at 1 Hz, c = GPS alone, d = deaf, h = hang");
+        debugLine("keys: a = transmit as if flying, f = next FLARM format, t = test traffic, g = GSV, R = receive on/off, v = receive FANET or FLARM with ADS-L, w = compare sync words, n = 4, 25, no FANET devices");
+        debugLine("keys: p = press the button, P = hold it 5 s, x = off, r = restart, 1 = receiver at 1 Hz, c = GPS alone, d = deaf, h = hang");
         break;
       default:
         break;

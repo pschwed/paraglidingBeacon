@@ -64,7 +64,8 @@ class Radio {
 
   // ---- receive ----------------------------------------------------------
   // Selects what to listen for: Mode::Fanet, or Mode::FlarmAdsl for those two
-  // together. Mode::None leaves the radio idle,
+  // together. Mode::Flarm and Mode::Adsl listen for the whole sync word of one,
+  // for comparison on the bench. Mode::None leaves the radio idle,
   // which is what keeps the current draw down when reception is switched off.
   bool listen(Mode mode);
   // The channel to receive the slotted protocols on, see timing::ReceivePlan.
@@ -79,6 +80,9 @@ class Radio {
   // in `from` which protocol it is: Fanet, Flarm or Adsl.
   size_t poll(uint8_t* buf, size_t cap, Mode& from);
   int16_t lastRssi() const { return rssi_; }
+  // The other reading of the last frame received by the shared sync word, for
+  // the bench: at the sync word for FLARM, at the end of the capture for ADS-L.
+  int16_t lastOtherRssi() const { return otherRssi_; }
 
   // Puts the chip into its lowest power state and lets go of the bus, for
   // switching the device off. begin() is needed again afterwards.
@@ -145,6 +149,7 @@ class Radio {
   bool     rxUpper_    = false;
   bool     receiving_  = false;
   int16_t  rssi_       = 0;
+  int16_t  otherRssi_  = 0;
 
   airtime::Budget  budget_;
   airtime::OffTime offTime_;

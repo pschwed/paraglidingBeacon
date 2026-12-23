@@ -454,13 +454,13 @@ void Radio::setRxUpper(bool upper) {
   if (upper == rxUpper_) return;
   rxUpper_ = upper;
   ++rxHops_;
-  if (receiving_ && rxMode_ == Mode::FlarmAdsl) resumeReceive();
+  if (receiving_ && rxMode_ != Mode::Fanet) resumeReceive();
 }
 
 bool Radio::resumeReceive() {
   if (!ready_ || rxMode_ == Mode::None) return false;
   // FANET has one channel; FLARM and ADS-L change with the slots.
-  const float channel = (rxMode_ == Mode::FlarmAdsl && rxUpper_) ? kUpperChannel : kLowerChannel;
+  const float channel = (rxMode_ != Mode::Fanet && rxUpper_) ? kUpperChannel : kLowerChannel;
   if (!select(rxMode_, channel)) return false;
 
   status_ = startReceiveFresh();
@@ -501,6 +501,7 @@ size_t Radio::poll(uint8_t* buf, size_t cap, Mode& from) {
 
   const int16_t state = chip_->readFrame(shared ? capture : buf, len);
   rssi_ = int16_t(chip_->frameRssi());
+  otherRssi_ = shared ? int16_t(chip_->fskSyncRssi()) : rssi_;
   chip_->clearIrq();
 
   // readData leaves the chip in standby, so listening has to be restarted for
@@ -513,5 +514,14 @@ size_t Radio::poll(uint8_t* buf, size_t cap, Mode& from) {
   len = proto::fsk::split(capture, buf, kind);
   if (kind == proto::fsk::Kind::None) ++falseSyncs_;
   from = kind == proto::fsk::Kind::Adsl ? Mode::Adsl : Mode::Flarm;
+  // The capture is as long as a FLARM frame. Behind an ADS-L frame its last
+  // bytes are noise, and the chip's reading for the frame is that of the noise:
+  // -92 dBm for a sender that has -58 with the whole sync word (measured on a
+  // T1000-E). The reading at the sync word is not touched by what follows.
+  if (from == Mode::Adsl) {
+    const int16_t atSync = otherRssi_;
+    otherRssi_ = rssi_;
+    rssi_      = atSync;
+  }
   return len;
 }
