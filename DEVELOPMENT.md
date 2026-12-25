@@ -16,7 +16,7 @@ day to day use see [README.md](README.md).
 | ADS-L on the O-band low data rate channel (LDR) | packet and checksum verified on host against the spec's routine; the radio accepts the settings and transmits; **not yet received by anything** |
 | Four GNSS fixes a second (ADS-L position age) | runs on a T1000-E. In one of eight starts the receiver stayed at one a second; since then every setting waits for the receiver's answer |
 | Transmit timing | measured on a T1000-E against NTP-corrected time, see [Where the second starts](#where-the-second-starts) |
-| Receive path | implemented, FLARM and ADS-L together or FANET, off by default. Receiving the two together measured on a T1000-E at close range and with a weak signal, not on an X1 |
+| Receive path | implemented, FLARM and ADS-L together or FANET, off by default. Receiving the two together measured on a T1000-E, also outdoors over 650 m, not on an X1 |
 | NMEA over Bluetooth, configuration page | in use with a Chromium browser on Windows |
 | Build for SoftDevice S140 7.3.0, the one the device is delivered with | runs on hardware, installed with `firmware-full.uf2`; a factory-fresh device with `firmware.uf2` alone not yet tried |
 | Listen before talk, airtime account | host tested; runs on a T1000-E, where listening takes 10 ms a frame; the threshold is unchecked |
@@ -1848,7 +1848,7 @@ two differ in 24; the frame behind is moved by six bits, and its checksum has
 the last word, as before.
 
 The LR1110 of a T1000-E finds frames by these 16 bits as well as by the whole
-sync word, as far as the first measurement can tell (below). **On the LR2021 of
+sync word, as far as the measurements below can tell. **On the LR2021 of
 the X1 this is not verified.** The host tests start from the bits that follow.
 Sixteen bits also turn up in noise: about 1.5 times a second
 by calculation where the chip does not ask for a preamble first, each costing
@@ -1887,7 +1887,8 @@ range are 20 FLARM devices, five beacons with this plan and five with 0.7.0.
 
 The simulation takes the shared sync word to work without losses, all signals
 to be equally strong, two that overlap to be both lost, and 15 ms without
-reception after each change. **Not tried on a device.**
+reception after each change. The simulated numbers have **not been compared with
+devices**; what was measured is the shared sync word, with a single sender.
 
 The key `w` of the bench build measures it. The receiver takes turns, 20 s each,
 between the shared bits (`shared`), the whole sync word of FLARM (`flarm`) and
@@ -1905,7 +1906,7 @@ third. It needs a fix and another device that sends. Behind
 the line of each frame received with the shared bits stands the second reading
 of the signal, see the end of this section.
 
-Measured with one sender, a beacon with 0.7.0, frames decoded per second:
+**First runs**, one sender, a beacon with 0.7.0, frames decoded per second:
 
 | | FLARM shared | FLARM whole | ADS-L shared | ADS-L whole |
 |---|---|---|---|---|
@@ -1916,11 +1917,32 @@ The times are those of shared, whole FLARM and whole ADS-L. ADS-L rests on 17 to
 69 frames each, so smaller differences cannot be ruled out. False captures came
 0.15 times a second with the strong signal and 0.25 with the weak one.
 
+**Outdoors**, the same sender and a T1000-E with the bench build as receiver:
+
+| | Short run | Main run |
+|---|---|---|
+| Distance, power as set | 100 m at most, −5 dBm | about 650 m, 14 dBm |
+| Path | in sight, receiver in the hand | through the crown of a bare tree near the sender; sender in a bush 2 m, receiver on a wall 1.5 m above the ground |
+| Duration, median signal | 6 min, −83 dBm | 20 min, −92 dBm |
+
+Frames recognised / decoded, in about the same time each:
+
+| | FLARM shared | FLARM whole | ADS-L shared | ADS-L whole |
+|---|---|---|---|---|
+| Short run | 110 / 59 | 101 / 65 | 13 / 6 | 25 / 18 |
+| Main run | 406 / 179 | 349 / 162 | 73 / 37 | 65 / 32 |
+
+In the main run the shared bits were no worse than the whole sync words. For
+FLARM a loss of more than about 15 % is unlikely by these numbers; ADS-L has too
+few frames to say it as closely. False captures came 0.26 times a second.
+
 **The signal of ADS-L.** The capture is as long as a FLARM frame, and behind an
 ADS-L frame it ends in noise. The chip's reading for the whole frame then is
 that of the noise: −92 dBm for a sender that had −58 with the whole sync word,
-from the same place. So for ADS-L the reading at the sync word is taken. That
-this one is right has not been measured yet.
+from the same place. So for ADS-L the reading at the sync word is taken.
+Outdoors it agreed with the reading for FLARM from the same sender: medians of
+−83 dBm for both in the short run and −92 for both in the main run, where the
+old reading for ADS-L was −96 and −105. On an X1 it has not been tried.
 
 This beacon sends FLARM in both slots since 0.6.2, see [Timing and channels](#timing-and-channels).
 
@@ -2238,8 +2260,8 @@ would need protocol version 1, which Issue 1 receivers cannot read.
 - FANET cannot be received together with FLARM and ADS-L, which is a property of
   having one radio rather than a software limitation.
 - Receiving FLARM and ADS-L with the 16 bits their sync words share has been
-  measured on one T1000-E with one sender, down to −86 dBm. Weaker signals,
-  several senders and the X1 are still to be tried.
+  measured on one T1000-E with one sender, down to about −92 dBm. Several
+  senders and the X1 are still to be tried.
 - The MeshTracker X1 support has not been seen running. The first try on a
   device failed on the board detection, see
   [Telling the boards apart](#telling-the-boards-apart); whether the fix is
